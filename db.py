@@ -4,8 +4,8 @@ from contextlib import contextmanager
 import bcrypt
 import psycopg2
 import psycopg2.errors
-from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
+from psycopg2.extras import RealDictCursor
 
 load_dotenv()
 
@@ -48,9 +48,27 @@ def init_db():
                 user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 topic TEXT NOT NULL,
                 report TEXT NOT NULL,
+                latency_ms INTEGER DEFAULT 0,
+                total_tokens INTEGER DEFAULT 0,
+                prompt_tokens INTEGER DEFAULT 0,
+                completion_tokens INTEGER DEFAULT 0,
+                sources_count INTEGER DEFAULT 0,
+                model_used TEXT DEFAULT '',
                 created_at TIMESTAMP DEFAULT NOW()
             );
         """)
+        # Safe migrations for databases created by an earlier version.
+        for col_def in (
+            "latency_ms INTEGER DEFAULT 0",
+            "total_tokens INTEGER DEFAULT 0",
+            "prompt_tokens INTEGER DEFAULT 0",
+            "completion_tokens INTEGER DEFAULT 0",
+            "sources_count INTEGER DEFAULT 0",
+            "model_used TEXT DEFAULT ''",
+        ):
+            cur.execute(
+                f"ALTER TABLE research_reports ADD COLUMN IF NOT EXISTS {col_def};"
+            )
 
 
 def create_user(username: str, password: str) -> int:
@@ -81,21 +99,79 @@ def verify_user(username: str, password: str):
     return None
 
 
-def save_report(user_id: int, topic: str, report: str) -> int:
+def save_report(
+    user_id: int,
+    topic: str,
+    report: str,
+    *,
+    latency_ms: int = 0,
+    total_tokens: int = 0,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    sources_count: int = 0,
+    model_used: str = "",
+) -> int:
     with _cursor() as cur:
         cur.execute(
-            "INSERT INTO research_reports (user_id, topic, report) "
-            "VALUES (%s, %s, %s) RETURNING id;",
-            (user_id, topic, report),
+            """
+            INSERT INTO research_reports (
+                user_id, topic, report,
+                latency_ms, total_tokens, prompt_tokens,
+                completion_tokens, sources_count, model_used
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id;
+            """,
+            (
+                user_id,
+                topic,
+                report,
+                int(latency_ms or 0),
+                int(total_tokens or 0),
+                int(prompt_tokens or 0),
+                int(completion_tokens or 0),
+                int(sources_count or 0),
+                str(model_used or ""),
+            ),
         )
         return cur.fetchone()[0]
 
 
-def get_user_reports(user_id: int, limit: int = 20):
+def get_user_reports(user_id: int, limit: int = 20, search: str = ""):
+    search = (search or "").strip()
     with _cursor(dict_rows=True) as cur:
-        cur.execute(
-            "SELECT id, topic, report, created_at FROM research_reports "
-            "WHERE user_id = %s ORDER BY created_at DESC LIMIT %s;",
-            (user_id, limit),
-        )
+        if search:
+            cur.execute(
+                """
+                SELECT id, topic, report, latency_ms, total_tokens,
+                       prompt_tokens, completion_tokens, sources_count,
+                       model_used, created_at
+                FROM research_reports
+                WHERE user_id = %s AND topic ILIKE %s
+                ORDER BY created_at DESC LIMIT %s;
+                """,
+                (user_id, f"%{search}%", limit),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT id, topic, report, latency_ms, total_tokens,
+                       prompt_tokens, completion_tokens, sources_count,
+                       model_used, created_at
+                FROM research_reports
+                WHERE user_id = %s
+                ORDER BY created_at DESC LIMIT %s;
+                """,
+                (user_id, limit),
+            )
         return cur.fetchall()
+
+
+def delete_report(report_id: int, user_id: int) -> bool:
+    """Delete a report only if it belongs to user_id. Returns True if deleted."""
+    with _cursor() as cur:
+        cur.execute(
+            "DELETE FROM research_reports WHERE id = %s AND user_id = %s;",
+            (report_id, user_id),
+        )
+        return cur.rowcount > 0
