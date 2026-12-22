@@ -1,4 +1,4 @@
-"""Research -> verify/analyze -> report. Three grounded CrewAI agents with metrics."""
+"""Research -> verify/analyze -> report. Three grounded CrewAI agents with Gemini & metrics."""
 import os
 import re
 import sys
@@ -16,7 +16,7 @@ warnings.filterwarnings("ignore", message="A function callback cannot be saved")
 load_dotenv()
 
 MAX_TOPIC_CHARS = 200
-MAX_CONTEXT_CHARS = 4800  # prevents Groq 413/429 and cuts token overhead
+MAX_CONTEXT_CHARS = 5500
 
 
 class ResearchError(Exception):
@@ -36,25 +36,21 @@ class ResearchOutput:
 
 def _normalize_model(model: str) -> str:
     model = (model or "").strip()
-    if model and not model.startswith("groq/"):
-        model = f"groq/{model}"
+    if model and not model.startswith("gemini/"):
+        model = f"gemini/{model}"
     return model
 
 
-def get_llm(env_var: str = "GROQ_MODEL", fallback_var: str = "GROQ_MODEL") -> LLM:
-    key = os.getenv("GROQ_API_KEY", "").strip()
+def get_llm(env_var: str = "GEMINI_MODEL", fallback_var: str = "GEMINI_MODEL") -> LLM:
+    key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key or key.startswith("your_"):
         raise ResearchError(
-            "GROQ_API_KEY is missing. Copy .env.example to .env and add your key."
+            "GEMINI_API_KEY is missing. Add your free Google AI Studio key to .env."
         )
 
-    raw_model = os.getenv(env_var, "").strip() or os.getenv(fallback_var, "").strip()
-    if not raw_model or raw_model.startswith("choose_"):
-        raise ResearchError(
-            "GROQ_MODEL is missing. Run `python list_models.py` and set one in .env."
-        )
-
+    raw_model = os.getenv(env_var, "").strip() or os.getenv(fallback_var, "").strip() or "gemini/gemini-2.5-flash"
     model = _normalize_model(raw_model)
+
     try:
         max_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "1000"))
     except ValueError:
@@ -65,17 +61,16 @@ def get_llm(env_var: str = "GROQ_MODEL", fallback_var: str = "GROQ_MODEL") -> LL
         api_key=key,
         temperature=0.2,
         max_tokens=max_tokens,
-        reasoning_effort="none",  # disables thinking tokens for faster, cheaper runs
     )
 
 
 def make_agents(fast_llm: LLM, writer_llm: LLM, verbose: bool = False):
     researcher = Agent(
         role="Researcher",
-        goal="Extract the most important current facts about {topic}, each with a source link, source type, and date.",
+        goal="Extract the most important current facts about {topic}, each with a source link and date.",
         backstory=(
             "You read retrieved web pages and snippets carefully. You prefer official sites, "
-            "company announcements, government sources, and established news. You never state anything without a link."
+            "government sources, and established news. You never state anything without a link."
         ),
         llm=fast_llm,
         verbose=verbose,
@@ -120,7 +115,6 @@ def make_tasks(researcher, analyst, writer, notify):
             "Search results:\n{search_results}\n\n"
             "Pick 6-8 key facts about {topic} from these results. For each fact, give the claim, "
             "the source name, the exact full URL, and the publication date (or 'date not stated'). "
-            "Prefer 'full_page' sources over 'snippet' sources when available. "
             "Never invent facts, numbers, dates, or links."
         ),
         expected_output="6-8 facts with claim, source name, exact URL, and date.",
@@ -163,16 +157,14 @@ def make_tasks(researcher, analyst, writer, notify):
 
 def _friendly_error(exc: Exception) -> ResearchError:
     text = f"{type(exc).__name__} {exc}".lower()
-    if any(s in text for s in ("model_not_found", "does not exist", "notfound")):
-        msg = "The Groq model in GROQ_MODEL was not found. Run `python list_models.py` and pick one."
-    elif any(s in text for s in ("authentication", "invalid api key", "401")):
-        msg = "Groq rejected the API key. Check GROQ_API_KEY in your .env file."
-    elif any(s in text for s in ("ratelimit", "rate limit", "429", "413", "too large")):
-        msg = "Groq rate/size limit reached. Wait a minute or lower MAX_SEARCH_RESULTS."
+    if any(s in text for s in ("api_key_invalid", "invalid api key", "401", "403", "permission")):
+        msg = "Gemini rejected the API key. Check GEMINI_API_KEY in your .env file."
+    elif any(s in text for s in ("not_found", "not found", "does not exist", "404")):
+        msg = "The Gemini model in GEMINI_MODEL was not found. Try `gemini/gemini-2.5-flash`."
+    elif any(s in text for s in ("quota", "ratelimit", "rate limit", "429", "resource_exhausted")):
+        msg = "Gemini rate limit reached. Wait a moment and try again."
     elif any(s in text for s in ("connection", "timeout", "timed out", "network", "resolve")):
         msg = "Network problem. Check your internet connection and retry."
-    elif "tool_use_failed" in text or "failed_generation" in text:
-        msg = "The model produced an invalid response. Please try again."
     else:
         msg = f"Unexpected error ({type(exc).__name__}). Run with verbose=True to see details."
     return ResearchError(msg)
@@ -210,7 +202,7 @@ def run_research_with_metrics(topic: str, on_step=None, verbose: bool = False) -
     t0 = time.perf_counter()
 
     try:
-        notify("Searching and reading current sources...")
+        notify("Searching live sources with Tavily...")
         search_results = search_many([
             f"{topic} {year}",
             f"{topic} latest news {year}",
@@ -219,12 +211,12 @@ def run_research_with_metrics(topic: str, on_step=None, verbose: bool = False) -
         sources_count = _count_unique_urls(search_results)
         if sources_count == 0:
             raise ResearchError(
-                "No live web sources were retrieved. Please wait a moment and try again."
+                "No live web sources were retrieved. Check TAVILY_API_KEY and try again."
             )
 
-        fast_llm = get_llm("GROQ_FAST_MODEL", "GROQ_MODEL")
-        writer_llm = get_llm("GROQ_MODEL", "GROQ_MODEL")
-        model_used = getattr(writer_llm, "model", os.getenv("GROQ_MODEL", ""))
+        fast_llm = get_llm("GEMINI_FAST_MODEL", "GEMINI_MODEL")
+        writer_llm = get_llm("GEMINI_MODEL", "GEMINI_MODEL")
+        model_used = getattr(writer_llm, "model", os.getenv("GEMINI_MODEL", "gemini/gemini-2.5-flash"))
 
         researcher, analyst, writer = make_agents(fast_llm, writer_llm, verbose)
         research_task, analysis_task, write_task = make_tasks(
