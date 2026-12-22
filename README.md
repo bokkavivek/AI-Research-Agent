@@ -38,9 +38,9 @@ flowchart LR
     W --> O[Markdown report + Metrics]
     O --> DB[(Neon PostgreSQL<br/>users + reports)]
     R & A & W -.-> L[(Gemini 3.5 Flash-Lite)]
+```
 
-
-    ## Key Highlights
+## Key Highlights
 
 - Built a 3-agent research pipeline (**Researcher → Fact-Checker → Writer**) using **CrewAI**, **Gemini 3.5 Flash-Lite**, and **Tavily** for cited Markdown reports with fail-fast URL checks.
 - Integrated **Google Gemini 3.5 Flash-Lite** for grounded synthesis and **Neon (serverless PostgreSQL)** to securely store user credentials and private report history.
