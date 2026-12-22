@@ -1,164 +1,48 @@
 # 🔎 AI Research Agent
 
-A multi-agent AI system that turns a topic into a structured Markdown research report. Three specialised agents (Researcher, Analyst, Report Writer) work in sequence using **CrewAI**, **Groq** for LLM inference and **DuckDuckGo** for web search. Users log in, run research from a **Streamlit** app, and their reports are saved to **PostgreSQL** so they can view them later.
+A multi-agent AI system that turns any topic into a structured, source-cited Markdown research report. Three specialized agents (**Researcher**, **Fact-Checker & Analyst**, and **Report Writer**) work in sequence using **CrewAI**, **Google Gemini 3.5 Flash-Lite** for fast LLM inference, and **Tavily Search API** for clean, AI-ready web retrieval. Users can try up to 3 guest queries, sign up/log in from a **Streamlit** app, and save their private report history to **Neon (serverless PostgreSQL)**.
+
+**Live Demo:** [ai-research-agent-z1xk.onrender.com](https://ai-research-agent-z1xk.onrender.com/)
 
 ## Features
 
-- Three-agent pipeline: research, analysis, report writing
-- Live web search (DuckDuckGo, 5-7 sources per run)
-- User sign-up and login with bcrypt-hashed passwords
-- Per-user report history stored in PostgreSQL, private to each account
-- Streamlit dashboard with per-agent status and Markdown download
-- One shared, configurable Groq model (`.env`)
-- Handles invalid API key, rate limits, network failures, empty topics, search failures, database errors and missing environment variables
-- API keys and database credentials stay in `.env` and are never shown in the UI or logs
+- **Three-agent pipeline:** Researcher → Fact-Checker & Analyst → Report Writer
+- **Live grounded search:** Tavily Search API with fail-fast URL verification (aborts before LLM spend if zero unique URLs are found)
+- **Performance & cost optimization:** Migrated from Groq + DuckDuckGo to Gemini 3.5 Flash-Lite + Tavily, reducing latency by **88.8%** (`123.6s → 13.9s`) and token usage by **43.3%** (`13,805 → 7,833` tokens)
+- **Guest mode & auth:** 3-query guest limit with an `@st.dialog` login modal, user sign-up and login with `bcrypt`-hashed passwords
+- **Persistent storage:** Private per-user report history stored in **Neon (serverless PostgreSQL)** via `psycopg2`
+- **Live observability:** Displays per-run telemetry (latency, prompt/completion token split, unique source count, and active model) in both the UI and CLI
+- **Streamlit dashboard:** Interactive input, per-agent progress status, and one-click Markdown report download
+- **Production resilience:** Structured error handling for invalid API keys, rate limits (`429`), payload caps (`413`), missing/retired models (`404`), network failures, empty topics, and database errors
+- **Secret safety:** API keys and database credentials stay in `.env` / Render environment variables and are never exposed in the UI or logs
+
+## Performance Benchmarks
+
+Tested on the query `"Impact of AI on healthcare"`:
+
+| Version | Stack | Latency | Total Tokens | Split (`in` / `out`) | Sources | vs. Baseline |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Baseline** | Groq + DuckDuckGo | `123.6s` | `13,805` | — | `7` | — |
+| **v1** | Groq + DuckDuckGo (2 queries, 4.8k cap) | `32.9s` | `9,753` | `6,842` / `2,911` | `6` | -73.4% latency, -29.4% tokens |
+| **v2** | Groq + DuckDuckGo (no dup context) | `42.9s` | `6,910` | `4,588` / `2,322` | `6` | -65.3% latency, -49.9% tokens |
+| **v3 (Current)** | **Gemini 3.5 Flash-Lite + Tavily** | **`13.9s`** | **`7,833`** | **`5,318` / `2,515`** | **`5`** | **-88.8% latency, -43.3% tokens** |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U[User topic] --> R[Researcher<br/>web search tool]
-    R -->|findings + URLs| A[Analyst]
-    A -->|key insights| W[Report Writer]
-    W --> O[Markdown report]
-    O --> DB[(PostgreSQL<br/>users + reports)]
-    R -.-> S[(DuckDuckGo)]
-    R & A & W -.-> L[(Groq LLM)]
-```
+    U[User topic] --> T[Tavily Search API<br/>tools.py]
+    T -->|deduped URLs + snippets| R[Researcher<br/>extracts facts]
+    R -->|findings + URLs| A[Fact-Checker & Analyst<br/>audits claims]
+    A -->|verified insights| W[Report Writer]
+    W --> O[Markdown report + Metrics]
+    O --> DB[(Neon PostgreSQL<br/>users + reports)]
+    R & A & W -.-> L[(Gemini 3.5 Flash-Lite)]
 
-## Tech stack
 
-Python 3.10-3.13 · CrewAI · Groq (via LiteLLM) · Streamlit · DuckDuckGo (`ddgs`) · PostgreSQL · psycopg2 · bcrypt · python-dotenv
+    ## Key Highlights
 
-## Project structure
-
-```
-AI-Research-Agent/
-├── app.py                    # Streamlit frontend (login, research, history)
-├── agents.py                 # LLM config, agents, tasks, crew, run_research()
-├── db.py                     # PostgreSQL connection, users, saved reports
-├── tools.py                  # DuckDuckGo search tool
-├── list_models.py            # lists Groq models your key can use
-├── requirements.txt
-├── .env.example
-└── .gitignore
-```
-
-## Installation
-
-```bash
-git clone <your-repo-url>
-cd AI-Research-Agent
-python -m venv .venv
-.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-> CrewAI does not support Python 3.14 yet. Use Python 3.10-3.13.
-
-## PostgreSQL setup
-
-1. Install PostgreSQL from [postgresql.org/download](https://www.postgresql.org/download/) and remember the password you set for the `postgres` user.
-2. Create a database named `research_agent`, either in pgAdmin (right-click **Databases** → **Create**) or with:
-   ```sql
-   CREATE DATABASE research_agent;
-   ```
-3. Set `DATABASE_URL` in your `.env` file (see Environment setup below).
-
-The app creates its tables (`users` and `research_reports`) automatically on first run.
-
-## Environment setup
-
-1. Create a free key at [console.groq.com/keys](https://console.groq.com/keys).
-2. Copy the template: `copy .env.example .env` (macOS/Linux: `cp .env.example .env`).
-3. Put your Groq key and database URL in `.env`.
-4. Run `python list_models.py` and set `GROQ_MODEL` to one of the printed ids. Groq retires models regularly, so a hard-coded name can break.
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `GROQ_API_KEY` | Groq API key | required |
-| `GROQ_MODEL` | Model id (no `groq/` prefix) | required |
-| `DATABASE_URL` | PostgreSQL connection string, e.g. `postgresql://postgres:yourpassword@localhost:5432/research_agent` | required |
-| `MAX_SEARCH_RESULTS` | Search results per query (1-7) | 6 |
-| `MAX_OUTPUT_TOKENS` | Output cap per LLM call | 2000 |
-
-## Run
-
-**Streamlit app**
-
-```bash
-streamlit run app.py
-```
-
-Sign up with a username and password, then enter a topic and click **Run research**. Your past reports appear in the sidebar after you log in.
-
-**Command line**
-
-```bash
-python agents.py "Impact of AI on healthcare"
-```
-
-**Check the database connection**
-
-```bash
-python -c "from db import init_db; init_db(); print('Connected and tables ready')"
-```
-
-## Testing
-
-| Test | Command | Expected |
-|---|---|---|
-| Search only (no API key needed) | `python tools.py "what is RAG"` | Numbered results with URLs |
-| Model list | `python list_models.py` | Model ids |
-| Database connection | `python -c "from db import init_db; init_db()"` | No error |
-| Full pipeline | `python agents.py "Electric vehicles in India"` | `[done]` x3, then a Markdown report |
-| Sign-up and login | Create two accounts and log in to each | Each user sees only their own reports |
-| Empty topic | Click **Run research** with an empty box | Warning message |
-| Missing key | Blank `GROQ_API_KEY` in `.env` | Clear error, no crash |
-| Bad model | Set `GROQ_MODEL=nonexistent` | "model was not found" message |
-| Offline | Disconnect the internet | Network or search-failure message |
-
-## Output format
-
-Every report follows this structure:
-
-```markdown
-# <Title>
-## Introduction
-## Key Findings
-## Analysis
-## Conclusion
-## Sources
-```
-
-## Troubleshooting
-
-- **`No matching distribution found for crewai`**: your Python is too new; use 3.10-3.13.
-- **`model_not_found`**: run `python list_models.py` and update `GROQ_MODEL`.
-- **Rate limit (429)**: wait a minute or choose a smaller model.
-- **`Could not connect to PostgreSQL`**: check that the PostgreSQL service is running (`services.msc` on Windows) and that the password in `DATABASE_URL` is correct.
-- **`column "password_hash" does not exist`**: tables were created by an older version. Drop `research_reports` and `users` in pgAdmin, then restart the app.
-- **`GROQ_API_KEY is missing`**: the `.env` file is missing or in a different folder from `app.py`.
-- **Odd file errors on Windows**: avoid keeping the project and `.venv` inside OneDrive.
-
-## Limitations
-
-- Reports are based on search-result snippets, not full page content, so verify important claims with the cited sources.
-- The Researcher is limited to 2 searches per run to control cost.
-- Login has no rate limiting or email verification, so it is suitable for a portfolio project, not a public service.
-- Sessions end when the browser session does, so you may need to log in again after a page refresh.
-- Token usage and quality have not been benchmarked.
-
-## Future improvements
-
-- Fetch and summarise full pages for deeper research
-- Add a fact-checker agent
-- Export reports to PDF
-- Delete individual reports from history
-- Login rate limiting and email verification
-- Measure token usage and latency per agent
-- Add automated tests and CI
-
-## Deployment
-
-For the live demo, use a hosted PostgreSQL database (for example Neon or Supabase) and set `DATABASE_URL` as a secret in your hosting platform. Do not commit `.env`.
+- Built a 3-agent research pipeline (**Researcher → Fact-Checker → Writer**) using **CrewAI**, **Gemini 3.5 Flash-Lite**, and **Tavily** for cited Markdown reports with fail-fast URL checks.
+- Integrated **Google Gemini 3.5 Flash-Lite** for grounded synthesis and **Neon (serverless PostgreSQL)** to securely store user credentials and private report history.
+- Migrated from **Groq + DuckDuckGo** (123.6s, 13,805 tokens) to **Gemini 3.5 Flash-Lite + Tavily** (13.9s, 7,833 tokens), cutting latency by **88.8%** and tokens by **43.3%** for faster live responses.
+- Added a 3-query guest limit, `bcrypt` auth, and live latency/token metrics in **Streamlit**, deployed on **Render**.
