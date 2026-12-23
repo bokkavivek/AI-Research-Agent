@@ -149,5 +149,9 @@ python agents.py "Impact of AI on healthcare"
 
 ---
 
+## 📄 License
+
+This project is licensed under the [MIT License](LICENSE).
+
 ## 👤 Author
 **Vivek Bokka** — [GitHub](https://github.com/bokkavivek)
