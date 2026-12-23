@@ -1,6 +1,3 @@
-Here is your complete **`README.md`** for **AI Research Agent**, styled to match your **CareerMatch AI** layout and tone—with emojis, clean horizontal rules, a structured `Key Features` breakdown, a `Performance Benchmarks` table, a properly closed Mermaid diagram, `Project Highlights`, `Tech Stack` table, `Project Structure`, `Setup & Installation`, and `Author`:
-
-```markdown
 # 🔎 AI Research Agent
 
 > **Live Demo:** [🚀 Open AI Research Agent](https://ai-research-agent-z1xk.onrender.com/)
@@ -154,5 +151,3 @@ python agents.py "Impact of AI on healthcare"
 
 ## 👤 Author
 **Vivek Bokka** — [GitHub](https://github.com/bokkavivek)
-
-```
